@@ -1,0 +1,9 @@
+{
+  "name": "falcon-school-portal",
+  "version": "31.0.0",
+  "private": true,
+  "description": "Falcon School Management Portal with Vercel Apps Script proxy",
+  "scripts": {
+    "start": "vercel dev"
+  }
+}

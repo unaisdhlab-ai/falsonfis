@@ -676,15 +676,33 @@
 
   function saveDriveSettings(fd){
     if(state.user?.role!=='admin'){toast('Only Admin can change Drive settings'); return;}
-    ['webAppUrl','secret','rootFolderId','admissionsFolderId','studentDocsFolderId','studentMomentsFolderId','receiptsFolderId','websiteImagesFolderId','expenseBillsFolderId','staffDocsFolderId'].forEach(k=>state.drive[k]=safe(fd.get(k)).trim());
+    ['webAppUrl','secret'].forEach(k=>state.drive[k]=safe(fd.get(k)).trim());
+    ['rootFolderId','admissionsFolderId','studentDocsFolderId','studentMomentsFolderId','receiptsFolderId','websiteImagesFolderId','expenseBillsFolderId','staffDocsFolderId'].forEach(k=>state.drive[k]=cleanDriveFolderId(fd.get(k)));
     state.drive.lastTest=state.drive.lastTest||'Not tested';
     toast('Google Drive storage settings saved'); render();
   }
+  function cleanDriveFolderId(value){
+    const v=safe(value).trim();
+    const match=v.match(/\/folders\/([^/?#]+)/);
+    if(match) return match[1];
+    return v.replace(/^https?:\/\/drive\.google\.com\/drive\/u\/\d+\/folders\//,'').split(/[?#]/)[0].trim();
+  }
   function canUseDrive(){const d=state.drive||{}; return !!(safe(d.webAppUrl).trim());}
-  function folderIdForKey(key){const d=state.drive||{}; const map={admissions:d.admissionsFolderId,studentDocs:d.studentDocsFolderId,studentMoments:d.studentMomentsFolderId,receipts:d.receiptsFolderId,websiteImages:d.websiteImagesFolderId,expenseBills:d.expenseBillsFolderId,staffDocs:d.staffDocsFolderId}; return map[key]||d.rootFolderId||'';}
-  async function testDriveConnection(){try{if(!canUseDrive()){toast('Add Apps Script Web App URL first'); return;} toast('Testing Drive connection...'); const out=await callDrive('ping',{}); state.drive.lastTest=(out&&out.ok?'Connected ':'Response received ')+new Date().toLocaleString(); toast(out&&out.ok?'Drive connector connected':'Drive connector responded'); render();}catch(_){state.drive.lastTest='Failed '+new Date().toLocaleString(); toast('Drive connection failed. Check Web App URL and permissions.'); render();}}
-  async function setupDriveFolders(){try{if(state.user?.role!=='admin'){toast('Only Admin can create folders'); return;} if(!canUseDrive()){toast('Add Apps Script Web App URL first'); return;} toast('Creating Drive folders...'); const out=await callDrive('setupFolders',{rootFolderId:state.drive.rootFolderId}); if(out && out.folders){Object.assign(state.drive,out.folders); state.drive.lastTest='Folders ready '+new Date().toLocaleString(); toast('Drive folders created/linked'); render();} else toast('Folder setup did not return folder IDs');}catch(_){toast('Could not create folders. Check Apps Script permissions.');}}
-  async function callDrive(action,payload){const d=state.drive||{}; const body={action, secret:d.secret||'', ...payload}; const res=await fetch(d.webAppUrl,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body)}); const text=await res.text(); let json; try{json=JSON.parse(text);}catch(_){throw new Error('Invalid connector response');} if(!json.ok) throw new Error(json.error||'Connector error'); return json;}
+  function folderIdForKey(key){const d=state.drive||{}; const map={admissions:d.admissionsFolderId,studentDocs:d.studentDocsFolderId,studentMoments:d.studentMomentsFolderId,receipts:d.receiptsFolderId,websiteImages:d.websiteImagesFolderId,expenseBills:d.expenseBillsFolderId,staffDocs:d.staffDocsFolderId}; return cleanDriveFolderId(map[key]||d.rootFolderId||'');}
+  async function testDriveConnection(){try{if(!canUseDrive()){toast('Add Apps Script Web App URL first'); return;} toast('Testing Drive connection...'); const out=await callDrive('ping',{rootFolderId:cleanDriveFolderId(state.drive.rootFolderId)}); state.drive.lastTest=(out&&out.ok?'Connected via proxy ':'Response received ')+new Date().toLocaleString(); toast(out&&out.ok?'Drive connector connected':'Drive connector responded'); render();}catch(err){state.drive.lastTest='Failed '+new Date().toLocaleString(); toast((err&&err.message)?err.message:'Drive connection failed. Check Web App URL and permissions.'); render();}}
+  async function setupDriveFolders(){try{if(state.user?.role!=='admin'){toast('Only Admin can create folders'); return;} if(!canUseDrive()){toast('Add Apps Script Web App URL first'); return;} toast('Creating Drive folders...'); const out=await callDrive('setupFolders',{rootFolderId:cleanDriveFolderId(state.drive.rootFolderId)}); if(out && out.folders){Object.keys(out.folders).forEach(k=>{state.drive[k]=cleanDriveFolderId(out.folders[k]);}); state.drive.lastTest='Folders ready '+new Date().toLocaleString(); toast('Drive folders created/linked'); render();} else toast('Folder setup did not return folder IDs');}catch(err){toast((err&&err.message)?err.message:'Could not create folders. Check Apps Script permissions.');}}
+  async function callDrive(action,payload){
+    const d=state.drive||{};
+    const body={action, secret:d.secret||'', webAppUrl:d.webAppUrl||'', ...payload};
+    const isHosted=location.protocol==='https:' || location.hostname==='localhost' || location.hostname==='127.0.0.1';
+    const endpoint=isHosted?'/api/drive':d.webAppUrl;
+    const res=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const text=await res.text();
+    let json;
+    try{json=JSON.parse(text);}catch(_){throw new Error('Invalid connector response. The Web App may not be deployed as a public web app.');}
+    if(!res.ok || !json.ok) throw new Error(json.error||'Connector error');
+    return json;
+  }
   function fileToDataPayload(file){return new Promise((resolve,reject)=>{const r=new FileReader(); r.onerror=()=>reject(new Error('Could not read file')); r.onload=()=>{const data=safe(r.result); const base64=data.includes(',')?data.split(',').pop():data; resolve({fileName:file.name,mimeType:file.type||'application/octet-stream',size:file.size||0,contentBase64:base64});}; r.readAsDataURL(file);});}
   async function uploadToDrive(file,opts={}){if(!canUseDrive()) throw new Error('Drive connector not configured'); const payload=await fileToDataPayload(file); const out=await callDrive('uploadFile',{...payload,folderId:folderIdForKey(opts.folderKey),folderKey:opts.folderKey||'',category:opts.category||'Upload',visibility:opts.visibility||'private',relatedId:opts.relatedId||'',pathParts:opts.pathParts||[],meta:{uploadedBy:state.user?.name||'',role:state.user?.role||'',...opts.meta}}); return out.file||out;}
   async function saveAdmissionApplication(e){
